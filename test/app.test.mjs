@@ -15,6 +15,10 @@ function setup() {
     if (url.includes('turnstile')) return J({ success: String(init.body).includes('response=good') });
     if (url.includes('midtrans.com/snap')) return J({ token: 'snap-tok', redirect_url: 'https://pay.midtrans.test/x' });
     if (url.includes('doku.com/checkout')) return J({ response: { payment: { url: 'https://pay.doku.test/y', token_id: 'dk' } } });
+    if (url.includes('biteship.com/v1/rates') && String(init.body).includes('"couriers":"grab"')) {
+      const km = JSON.parse(init.body).destination_longitude - JSON.parse(init.body).origin_longitude;  // farther → dearer
+      return J({ pricing: [{ courier_code: 'grab', courier_service_code: 'instant', courier_name: 'Grab', courier_service_name: 'Instant', price: Math.round(15000 + km * 100000), duration: '1-3 hours' }] });
+    }
     if (url.includes('biteship.com/v1/rates')) return J({ pricing: [{ courier_code: 'jne', courier_service_code: 'reg', courier_name: 'JNE', courier_service_name: 'Reg', price: 18000, duration: '2-3 days' }] });
     if (url.includes('biteship.com/v1/orders')) return J({ id: 'bs-1', status: 'confirmed', courier: { waybill_id: 'WB123' } });
     return J({}, 404);
@@ -467,4 +471,36 @@ test('themes: a store waiting for approval can preview its own shop', async () =
   assert.equal((await h.call('GET', '/api/store', { tenant: 'newbie', token: su.body.token })).status, 200);
   assert.equal((await h.call('GET', '/api/menu', { tenant: 'newbie', token: su.body.token })).status, 200);
   assert.equal((await h.call('POST', '/api/quote', { tenant: 'newbie', token: su.body.token, body: { items: [] } })).status, 404, 'no ordering before approval');
+});
+
+test('auto-priced zones follow the Grab price twice a day, keep the old fee when a check fails', async () => {
+  const h = setup(), S = await liveStore(h);
+  const z = (await h.call('POST', '/api/admin/zones', { ...S.o, body: { name: 'Grab 5 km', warehouse_id: S.jkt.id, max_km: 5, fee: 9999, auto: { service: 'instant', markup_pct: 10, add: 500, round_to: 1000 } } })).body.row;
+  assert.deepEqual(z.auto, { courier: 'grab', service: 'instant', markup_pct: 10, add: 500, round_to: 1000 });
+  assert.equal((await h.call('POST', '/api/admin/zones', { ...S.o, body: { name: 'x', max_km: 1, fee: 1, auto: { courier: 'grab;drop' } } })).body.error, 'bad_zone');
+  // no Biteship key yet: fee untouched, reason recorded
+  let r = await h.call('POST', '/api/admin/zones-refresh', S.o);
+  assert.deepEqual(r.body, { checked: 1, updated: 0, failed: 1 });
+  assert.equal((await h.db.one('courier_zones', { id: z.id })).fee, 9999);
+  await h.call('PUT', '/api/admin/secrets/biteship', { ...S.o, body: { apiKey: 'bs-key' } });
+  // the scheduled job needs the cron secret
+  assert.equal((await h.call('POST', '/api/cron/zone-fees')).status, 401);
+  r = await h.call('POST', '/api/cron/zone-fees', { headers: { 'x-cron-secret': 'cron-secret' } });
+  assert.deepEqual(r.body, { checked: 1, updated: 1, failed: 0 });
+  const row = await h.db.one('courier_zones', { id: z.id }), sent = JSON.parse(h.calls.findLast(c => c.url.includes('/rates')).init.body);
+  assert.equal(sent.couriers, 'grab'); assert.equal(sent.origin_latitude, -6.2);
+  assert.ok(Math.abs(sent.destination_longitude - 106.8 - 5 / (111.32 * Math.cos(6.2 * Math.PI / 180))) < 1e-5);  // zone edge, 5 km east
+  assert.equal(row.fee, Math.ceil((row.fee_source * 1.1 + 500) / 1000) * 1000); assert.equal(row.fee % 1000, 0); assert.equal(row.fee_error, null);
+  // customers now get the new fee from the store courier option
+  const q = await h.call('POST', '/api/quote', { tenant: 'butter', body: { items: [{ variant_id: S.v.id, qty: 1 }], destination: JKT_CUSTOMER } });
+  assert.equal(q.body.options.find(o => o.id === 'store:' + z.id).fee, row.fee);
+  // match the Grab app: owner enters the app price once, the next check stores the ratio and later checks keep it
+  await h.call('PATCH', '/api/admin/zones/' + z.id, { ...S.o, body: { auto: { service: 'instant', round_to: 500, app_price: 12000 } } });
+  await h.call('POST', '/api/admin/zones-refresh', S.o);
+  const m = await h.db.one('courier_zones', { id: z.id });
+  assert.equal(m.auto.ratio, +(12000 / m.fee_source).toFixed(4)); assert.ok(Math.abs(m.fee - 12000) <= 500);
+  await h.call('POST', '/api/admin/zones-refresh', S.o);
+  assert.equal((await h.db.one('courier_zones', { id: z.id })).auto.ratio, m.auto.ratio);
+  // fixed-fee zones are never touched
+  assert.equal((await h.db.select('courier_zones', { tenant_id: S.t.id })).find(x => x.name === 'City').fee, 10000);
 });

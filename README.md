@@ -22,6 +22,7 @@ Midtrans · DOKU · Biteship webhooks ─────────┘        │
 | **Payments** | Midtrans Snap, DOKU Checkout, manual transfer (staff confirms). Webhooks verified by signature + amount, safe to repeat. |
 | **Turnstile** | Per store on checkout; platform key on sign-up. Off until a store adds keys. |
 | **Shipping** | Pickup (nearest or chosen store), store courier zones (by km from the warehouse), Biteship live rates + booking + tracking webhook. Chosen option is re-quoted on the server at checkout. |
+| **Grab-priced zones** | A store-courier zone can follow GrabExpress (Instant or Same day) instead of a fixed fee. At 08:00 and 13:00 WIB the server asks Biteship for Grab's price from the warehouse to the zone's edge, adds the store's markup / extra and rounds up. A failed check keeps the old fee and shows why. "Update prices now" in Delivery runs it on demand. |
 | **Multi-warehouse** | Stock per warehouse. Each order ships from the nearest warehouse that has the whole order. Stock is reserved at checkout, committed when paid, released when unpaid orders expire (every 5 min). Late payments re-reserve or get flagged for refund. |
 | **Staff** | Owner + staff roles. Staff manage products, stock, orders; only owners touch keys, theme, warehouses. |
 
@@ -36,7 +37,7 @@ Midtrans · DOKU · Biteship webhooks ─────────┘        │
 - Rate limiting is per server instance; Turnstile is the main bot guard.
 
 ## Setup (≈20 minutes, once)
-1. **Supabase** → new project → SQL Editor → run `0001_multitenant.sql`, `0002_discounts_feedback.sql`, then `0003_themes.sql` (all safe to run twice). Copy Project URL + secret key.
+1. **Supabase** → new project → SQL Editor → run `0001_multitenant.sql`, `0002_discounts_feedback.sql`, `0003_themes.sql`, then `0004_zone_autoprice.sql` (all safe to run twice). Copy Project URL + secret key.
 2. **GitHub** → push this folder to a new repo.
 3. **Netlify** → import the repo → set the variables in `.env.example` → deploy.
    Point `*.yourdomain` (wildcard DNS) at Netlify so every store gets `<slug>.yourdomain`.
@@ -51,13 +52,14 @@ Midtrans · DOKU · Biteship webhooks ─────────┘        │
 **Customer:** `GET /api/store` · `GET /api/themes/:ref/package` · `GET /api/menu` · `POST /api/quote` · `POST /api/checkout` · `GET /api/order?no=&phone=` · `GET /api/reviews` · `POST /api/review` · `POST /api/complaint` · `POST /api/b2b/login`
 **Account:** `POST /api/signup` · `POST /api/login` · `POST /api/logout` · `GET /api/me` (Bearer token or cookie)
 **Back office:** `/api/admin/store|theme|settings|secrets/:provider|staff|warehouses|products|variants|zones|stock|orders`,
-`/api/admin/coupons|b2b|complaints|reviews|themes`, `POST /api/admin/themes` (upload .zip), `POST /api/admin/themes/:ref/use|submit|withdraw`, `POST /api/admin/orders/:no/confirm-payment`, `POST /api/admin/orders/:no/book`
+`/api/admin/coupons|b2b|complaints|reviews|themes`, `POST /api/admin/themes` (upload .zip), `POST /api/admin/themes/:ref/use|submit|withdraw`, `POST /api/admin/orders/:no/confirm-payment`, `POST /api/admin/orders/:no/book`, `POST /api/admin/zones-refresh`
+**Scheduled:** `netlify/functions/sweep.mjs` (every 5 min), `netlify/functions/zone-fees.mjs` (01:00 and 06:00 UTC); or call `POST /api/cron/sweep|zone-fees` with `X-Cron-Secret`
 **Super-admin:** `POST /api/super/setup` · `GET /api/super/themes` · `POST /api/super/themes/:id/approve|reject` · `GET /api/super/tenants` · `POST /api/super/tenants/:id/approve|suspend|domain`
 **Webhooks:** `/api/webhook/midtrans/:slug` · `/api/webhook/doku/:slug` · `/api/webhook/biteship/:slug/:token`
 
 ## Run locally
 ```
-npm test      # 23 automated checks: isolation, signatures, stock, routing, expiry, discounts, feedback, themes (no accounts needed)
+npm test      # 24 automated checks: isolation, signatures, stock, routing, expiry, discounts, feedback, themes (no accounts needed)
 npm run dev   # http://localhost:8888 with an in-memory database (super setup key: dev-setup-key-123456)
 ```
 

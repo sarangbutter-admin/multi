@@ -272,16 +272,38 @@
         ${field('Pick up', 'pickup', s.pickup, { type: 'checkbox', hint: 'customers collect from the nearest warehouse, free' })}
         ${field('Courier companies (Biteship)', 'biteship', s.biteship, { type: 'checkbox', hint: keys.biteship.configured ? 'live rates from JNE, SiCepat, GoSend and others' : 'add your Biteship key under Payments first' })}
         <div class="actions"><button class="btn">Save</button></div></form>
-      <div class="panel"><div class="key-head"><div><h3>Your own couriers</h3><p class="muted small" style="margin:0">Distance zones from the warehouse. The smallest zone that reaches the customer sets the fee.</p></div><button class="btn sec" id="add-z">Add zone</button></div>
+      <div class="panel"><div class="key-head"><div><h3>Your own couriers</h3><p class="muted small" style="margin:0">Distance zones from the warehouse. The smallest zone that reaches the customer sets the fee. A zone can follow Grab's price, checked at 08:00 and 13:00 (Jakarta time).</p></div>
+          <div class="actions" style="margin:0;white-space:nowrap;flex-wrap:nowrap">${z.rows.some(x => x.auto) ? '<button class="btn sec" id="ref-z">Update prices now</button>' : ''}<button class="btn sec" id="add-z">Add zone</button></div></div>
         ${z.rows.length ? `<div class="table-wrap" style="margin-top:12px"><table><thead><tr><th>Zone</th><th>From</th><th class="num">Up to</th><th class="num">Fee</th><th></th></tr></thead><tbody>
-          ${z.rows.sort((a, b) => a.max_km - b.max_km).map(x => `<tr><td>${esc(x.name)}${x.eta ? `<div class="muted small">${esc(x.eta)}</div>` : ''}</td><td>${esc(x.warehouse_id ? wn[x.warehouse_id] || '' : 'Any warehouse')}</td><td class="num">${x.max_km} km</td><td class="num">${money(x.fee)}</td><td><button class="linkish" data-dz="${x.id}">Remove</button></td></tr>`).join('')}</tbody></table></div>`
+          ${z.rows.sort((a, b) => a.max_km - b.max_km).map(x => `<tr><td>${esc(x.name)}${x.eta ? `<div class="muted small">${esc(x.eta)}</div>` : ''}</td><td>${esc(x.warehouse_id ? wn[x.warehouse_id] || '' : 'Any warehouse')}</td><td class="num">${x.max_km} km</td>
+            <td class="num">${money(x.fee)}${x.auto ? `<div class="muted small">${esc(autoText(x))}</div>${x.fee_error ? `<div class="small" style="color:var(--bad,#b3261e)">${esc(x.fee_error)}</div>` : ''}` : ''}</td>
+            <td><button class="linkish" data-ez="${x.id}">Edit</button> <button class="linkish" data-dz="${x.id}">Remove</button></td></tr>`).join('')}</tbody></table></div>`
           : '<p class="muted">No zones yet. Without zones your own couriers aren\'t offered.</p>'}</div>`);
     bindForm($('#dset'), async v => { A.store.settings = (await call('PUT', '/api/admin/settings', v)).settings; }, 'Delivery options saved');
-    $('#add-z').onclick = () => dialog('Add delivery zone', `${field('Zone name', 'name', '', { attrs: 'required', hint: 'e.g. Nearby' })}
-      ${field('Ships from', 'warehouse_id', '', { type: 'select', options: [['', 'Any warehouse'], ...w.rows.map(x => [x.id, x.name])] })}
-      <div class="cols">${field('Up to (km)', 'max_km', '', { type: 'number', attrs: 'required min="0.1" step="0.1"' })}${field('Fee', 'fee', '', { type: 'number', attrs: 'required min="0" step="1"' })}</div>
-      ${field('Delivery time', 'eta', '', { hint: 'e.g. 30–60 minutes' })}`, async v => { await call('POST', '/api/admin/zones', v); toast('Zone added'); deliveryView(); });
+    const zoneForm = x => dialog(x.id ? 'Edit delivery zone' : 'Add delivery zone', `${field('Zone name', 'name', x.name, { attrs: 'required', hint: 'e.g. Nearby' })}
+      ${field('Ships from', 'warehouse_id', x.warehouse_id || '', { type: 'select', options: [['', 'Any warehouse'], ...w.rows.map(y => [y.id, y.name])] })}
+      <div class="cols">${field('Up to (km)', 'max_km', x.max_km, { type: 'number', attrs: 'required min="0.1" step="0.1"' })}${field('Fee', 'fee', x.fee ?? 0, { type: 'number', attrs: 'required min="0" step="1"', hint: 'auto zones: used until the first price check' })}</div>
+      ${field('Delivery time', 'eta', x.eta, { hint: 'e.g. 30–60 minutes' })}
+      ${field("Follow Grab's price", 'auto_on', !!x.auto, { type: 'checkbox', hint: keys.biteship.configured ? 'GrabExpress price from the warehouse to the zone edge, via Biteship, twice a day' : 'needs your Biteship key (Payments)' })}
+      <div class="cols">${field('Service', 'auto_service', x.auto?.service || 'instant', { type: 'select', options: [['instant', 'Instant'], ['same_day', 'Same day']] })}${field('Markup %', 'auto_markup_pct', x.auto?.markup_pct ?? 0, { type: 'number', attrs: 'min="0" max="500" step="0.1"' })}</div>
+      ${field('Price in the Grab app', 'auto_app_price', x.auto?.app_price ?? '', { type: 'number', attrs: 'min="1" step="1"', hint: 'optional: what the app shows for this distance now; the fee then follows Grab with this level instead of the business rate' })}
+      <div class="cols">${field('Extra fee', 'auto_add', x.auto?.add ?? 0, { type: 'number', attrs: 'min="0" step="1"' })}${field('Round up to', 'auto_round_to', x.auto?.round_to ?? 1000, { type: 'select', options: [[1, '1'], [100, '100'], [500, '500'], [1000, '1,000']] })}</div>`,
+      async v => {
+        const { auto_on, auto_service, auto_markup_pct, auto_add, auto_round_to, auto_app_price, ...row } = v;
+        row.auto = auto_on ? { courier: 'grab', service: auto_service, markup_pct: auto_markup_pct, add: auto_add, round_to: Number(auto_round_to), app_price: auto_app_price } : null;
+        const saved = x.id ? (await call('PATCH', `/api/admin/zones/${x.id}`, row)).row : (await call('POST', '/api/admin/zones', row)).row;
+        if (saved.auto) await refreshPrices(); else toast(x.id ? 'Zone saved' : 'Zone added');
+        deliveryView();
+      });
+    $('#add-z').onclick = () => zoneForm({});
+    if ($('#ref-z')) $('#ref-z').onclick = async () => { await refreshPrices(); deliveryView(); };
+    $$('[data-ez]').forEach(b => (b.onclick = () => zoneForm(z.rows.find(x => x.id === b.dataset.ez))));
     $$('[data-dz]').forEach(b => (b.onclick = async () => { await call('DELETE', `/api/admin/zones/${b.dataset.dz}`); deliveryView(); }));
+  }
+  const autoText = x => `Grab ${x.auto.service.replace('_', ' ')}${x.fee_source != null ? ` ${money(x.fee_source)}` : ''}${x.auto.ratio ? ` × ${x.auto.ratio} (app ${money(x.auto.app_price)})` : ''}${x.auto.markup_pct ? ` +${x.auto.markup_pct}%` : ''}${x.auto.add ? ` +${money(x.auto.add)}` : ''}${x.fee_checked_at ? ` · checked ${new Date(x.fee_checked_at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}` : ' · not checked yet'}`;
+  async function refreshPrices() {
+    try { const r = await call('POST', '/api/admin/zones-refresh'); toast(r.failed ? `${r.updated} updated, ${r.failed} couldn't be checked` : `${r.updated} zone price${r.updated === 1 ? '' : 's'} updated`, r.failed ? 'bad' : undefined); }
+    catch (e) { toast(e.message, 'bad'); }
   }
 
   // ── look: theme library + settings of the active theme with a live preview of the real shop ──
